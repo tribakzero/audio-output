@@ -1,0 +1,33 @@
+{
+  "name": "audio-output",
+  "title": "Audio Output",
+  "description": "Browse and switch between macOS audio output devices, including devices exposed through Proxy Audio.",
+  "icon": "icon.png",
+  "author": "tribak",
+  "platforms": ["macOS"],
+  "categories": ["System"],
+  "keywords": ["audio", "output", "sound", "proxy-audio", "device"],
+  "license": "MIT",
+  "commands": [
+    {
+      "name": "index",
+      "title": "Audio Output",
+      "subtitle": "Switch output devices",
+      "description": "List and switch available audio output devices.",
+      "mode": "view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.102.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3"
+  },
+  "scripts": {
+    "build": "ray build",
+    "dev": "ray develop",
+    "lint": "ray lint",
+    "publish": "npx @raycast/api@latest publish"
+  }
+}
