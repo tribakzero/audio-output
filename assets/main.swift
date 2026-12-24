@@ -1,27 +1,6 @@
 import Foundation
 import CoreAudio
-import AudioToolbox
-
-private let boxUID = "ProxyAudioBox_UID"
-private let proxyDeviceUID = "ProxyAudioDevice_UID"
-
-private enum Config: Int32, CaseIterable {
-    case outputDevice = 1
-    case bufferFrameSize = 2
-    case deviceName = 3
-    case activeCondition = 4
-    case hideWhenUnavailable = 5
-
-    var key: String {
-        switch self {
-        case .outputDevice: return "outputDevice"
-        case .bufferFrameSize: return "outputDeviceBufferFrameSize"
-        case .deviceName: return "deviceName"
-        case .activeCondition: return "outputDeviceActiveCondition"
-        case .hideWhenUnavailable: return "outputDeviceHideWhenUnavailable"
-        }
-    }
-}
+import Darwin
 
 private struct AudioDeviceInfo {
     let id: AudioDeviceID
@@ -29,8 +8,13 @@ private struct AudioDeviceInfo {
     let uid: String
 }
 
+private let systemObject = AudioObjectID(kAudioObjectSystemObject)
+private let proxyBoxUID = "ProxyAudioBox_UID"
+private let proxyDeviceUID = "ProxyAudioDevice_UID"
+private let outputDeviceConfig: Int32 = 1
+
 private func fail(_ message: String) -> Never {
-    fputs("proxy-audio: \(message)\n", stderr)
+    fputs("audio-output: \(message)\n", stderr)
     exit(EXIT_FAILURE)
 }
 
@@ -40,133 +24,160 @@ private func check(_ status: OSStatus, _ operation: String) {
     }
 }
 
-private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+private func address(
+    _ selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(
         mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
+        mScope: scope,
         mElement: kAudioObjectPropertyElementMain
     )
 }
 
-private func boxID() -> AudioObjectID {
-    let uid = boxUID as CFString
-    var box = AudioObjectID(kAudioObjectUnknown)
-    var property = address(kAudioHardwarePropertyTranslateUIDToBox)
-    var size = UInt32(MemoryLayout<AudioObjectID>.size)
-    let status = withUnsafePointer(to: uid) { uidPointer in
-        AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &property,
-            UInt32(MemoryLayout<CFString>.size), uidPointer,
-            &size, &box
-        )
-    }
-    check(status, "buscar Proxy Audio Device")
-    guard box != kAudioObjectUnknown else {
-        fail("No encuentro Proxy Audio Device. ¿Está instalado y cargado el driver?")
-    }
-    return box
-}
-
-private func setIdentify(_ box: AudioObjectID, _ value: Int32) {
-    var property = address(kAudioObjectPropertyIdentify)
-    var value = value
-    check(AudioObjectSetPropertyData(
-        box, &property, 0, nil,
-        UInt32(MemoryLayout<Int32>.size), &value
-    ), "inicializar comunicación con el driver")
-}
-
-private func readBoxName(_ box: AudioObjectID) -> String {
-    var property = address(kAudioObjectPropertyName)
-    var result: CFString?
-    var size = UInt32(MemoryLayout<CFString?>.size)
-    check(withUnsafeMutablePointer(to: &result) {
-        AudioObjectGetPropertyData(box, &property, 0, nil, &size, $0)
-    }, "leer configuración")
-    guard let result else { fail("El driver devolvió un valor vacío.") }
-    return result as String
-}
-
-private func writeBoxName(_ box: AudioObjectID, _ string: String) {
-    var property = address(kAudioObjectPropertyName)
-    var value: CFString? = string as CFString
-    check(withUnsafePointer(to: &value) {
-        AudioObjectSetPropertyData(
-            box, &property, 0, nil,
-            UInt32(MemoryLayout<CFString?>.size), $0
-        )
-    }, "escribir configuración")
-}
-
-private func get(_ box: AudioObjectID, _ config: Config) -> String {
-    // The original settings app registers its PID once, then selects the
-    // configuration field by writing the negative ConfigType to Identify.
-    setIdentify(box, -config.rawValue)
-    return readBoxName(box)
-}
-
-private func set(_ box: AudioObjectID, _ config: Config, _ value: String) {
-    // The driver's SetBoxPropertyData parses "key=value" for the registered PID.
-    writeBoxName(box, "\(config.key)=\(value)")
-}
-
-private func stringProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+private func stringProperty(
+    _ object: AudioObjectID,
+    _ selector: AudioObjectPropertySelector
+) -> String? {
     var property = address(selector)
     var result: CFString?
     var size = UInt32(MemoryLayout<CFString?>.size)
+
     let status = withUnsafeMutablePointer(to: &result) {
-        AudioObjectGetPropertyData(object, &property, 0, nil, &size, $0)
+        AudioObjectGetPropertyData(
+            object, &property, 0, nil, &size, $0
+        )
     }
-    guard status == noErr, let result else { return nil }
-    return result as String
-}
 
-private func defaultOutputDeviceUID() -> String? {
-    var property = address(kAudioHardwarePropertyDefaultOutputDevice)
-    var deviceID = AudioDeviceID(kAudioObjectUnknown)
-    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-
-    let status = AudioObjectGetPropertyData(
-        AudioObjectID(kAudioObjectSystemObject),
-        &property,
-        0,
-        nil,
-        &size,
-        &deviceID
-    )
-
-    fputs("DEBUG status: \(status), deviceID: \(deviceID), size: \(size)\n", stderr)
-
-    guard status == noErr, deviceID != kAudioObjectUnknown else {
+    guard status == noErr, let result else {
         return nil
     }
 
-    return stringProperty(deviceID, kAudioDevicePropertyDeviceUID)
+    return result as String
+}
+
+private func proxyBox() -> AudioObjectID {
+    var property = address(kAudioHardwarePropertyTranslateUIDToBox)
+    var uid = proxyBoxUID as CFString
+    var boxID = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+
+    let status = withUnsafePointer(to: &uid) {
+        AudioObjectGetPropertyData(
+            systemObject,
+            &property,
+            UInt32(MemoryLayout<CFString>.size),
+            $0,
+            &size,
+            &boxID
+        )
+    }
+
+    guard status == noErr, boxID != kAudioObjectUnknown else {
+        fail("No se encontró Proxy Audio Device. ¿Está instalado y activo?")
+    }
+
+    return boxID
+}
+
+private func setBoxIdentify(_ value: Int32, on box: AudioObjectID) {
+    var property = address(kAudioObjectPropertyIdentify)
+    var identify = value
+
+    check(
+        AudioObjectSetPropertyData(
+            box,
+            &property,
+            0,
+            nil,
+            UInt32(MemoryLayout<Int32>.size),
+            &identify
+        ),
+        "configurar Proxy Audio Device"
+    )
+}
+
+private func configureProxy() -> AudioObjectID {
+    let box = proxyBox()
+    let pid = getpid()
+
+    guard pid > 1 else {
+        fail("PID inválido para registrar el configurador.")
+    }
+
+    setBoxIdentify(Int32(pid), on: box)
+    return box
+}
+
+private func proxyOutputUID() -> String {
+    let box = configureProxy()
+
+    // Solicita al driver el valor actual de ConfigType::outputDevice.
+    setBoxIdentify(-outputDeviceConfig, on: box)
+
+    guard let uid = stringProperty(box, kAudioObjectPropertyName),
+          !uid.isEmpty else {
+        fail("No se pudo consultar el destino de Proxy Audio Device.")
+    }
+
+    return uid
+}
+
+private func setProxyOutputDevice(_ uid: String) {
+    let box = configureProxy()
+    let config = "outputDevice=\(uid)" as CFString
+    var property = address(kAudioObjectPropertyName)
+    var value = config
+
+    check(
+        withUnsafePointer(to: &value) {
+            AudioObjectSetPropertyData(
+                box,
+                &property,
+                0,
+                nil,
+                UInt32(MemoryLayout<CFString>.size),
+                $0
+            )
+        },
+        "cambiar destino de Proxy Audio Device"
+    )
 }
 
 private func devices() -> [AudioDeviceInfo] {
     var property = address(kAudioHardwarePropertyDevices)
     var size: UInt32 = 0
 
-    check(AudioObjectGetPropertyDataSize(
-        AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size
-    ), "enumerar dispositivos")
+    check(
+        AudioObjectGetPropertyDataSize(
+            systemObject, &property, 0, nil, &size
+        ),
+        "enumerar dispositivos"
+    )
 
     let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+    guard count > 0 else { return [] }
+
     var ids = [AudioDeviceID](repeating: 0, count: count)
 
-    check(ids.withUnsafeMutableBufferPointer {
-        AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &property, 0, nil, &size, $0.baseAddress!
-        )
-    }, "leer dispositivos")
+    check(
+        ids.withUnsafeMutableBufferPointer {
+            AudioObjectGetPropertyData(
+                systemObject,
+                &property,
+                0,
+                nil,
+                &size,
+                $0.baseAddress!
+            )
+        },
+        "leer dispositivos"
+    )
 
     return ids.compactMap { id in
-        var outputProperty = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
+        var outputProperty = address(
+            kAudioDevicePropertyStreamConfiguration,
+            scope: kAudioDevicePropertyScopeOutput
         )
 
         var outputSize: UInt32 = 0
@@ -184,7 +195,12 @@ private func devices() -> [AudioDeviceInfo] {
         defer { buffer.deallocate() }
 
         guard AudioObjectGetPropertyData(
-            id, &outputProperty, 0, nil, &outputSize, buffer
+            id,
+            &outputProperty,
+            0,
+            nil,
+            &outputSize,
+            buffer
         ) == noErr else {
             return nil
         }
@@ -193,9 +209,7 @@ private func devices() -> [AudioDeviceInfo] {
             buffer.assumingMemoryBound(to: AudioBufferList.self)
         )
 
-        let hasOutput = audioBuffers.contains { $0.mNumberChannels > 0 }
-
-        guard hasOutput,
+        guard audioBuffers.contains(where: { $0.mNumberChannels > 0 }),
               let name = stringProperty(id, kAudioObjectPropertyName),
               let uid = stringProperty(id, kAudioDevicePropertyDeviceUID),
               uid != proxyDeviceUID else {
@@ -206,136 +220,57 @@ private func devices() -> [AudioDeviceInfo] {
     }
 }
 
-private func printUsage() {
-    print("""
-    Uso:
-      proxy-audio list
-      proxy-audio status
-      proxy-audio get <output-device|device-name|buffer|active-condition|hide-when-unavailable>
-      proxy-audio set output-device <UID>
-      proxy-audio set device-name <nombre>
-      proxy-audio set buffer <4...2048>
-      proxy-audio set active-condition <0|1|2>
-      proxy-audio set hide-when-unavailable <true|false>
+private func printDevices() {
+    let currentUID = proxyOutputUID()
 
-    active-condition: 0 = dispositivo virtual activo; 1 = usuario activo; 2 = siempre.
-    """)
+    for device in devices() {
+        let marker = device.uid == currentUID ? "* " : "  "
+        print("\(marker)\(device.name)\n    \(device.uid)")
+    }
 }
 
 private func run() {
     let args = Array(CommandLine.arguments.dropFirst())
-    guard let command = args.first else { printUsage(); return }
 
-    if command == "list" {
-        let list = devices()
-        let currentBox = boxID()
-
-        setIdentify(currentBox, Int32(getpid()))
-
-        let currentUID = get(currentBox, .outputDevice)
-
-        for device in list {
-            let marker = device.uid == currentUID ? "* " : "  "
-            print("\(marker)\(device.name)\n    \(device.uid)")
-        }
-        return
+    guard let command = args.first else {
+        fail("uso: native-audio list | status | set device <UID>")
     }
 
-    let box = boxID()
-    // Register this process as the driver's configurator before using the
-    // Identify/Name property channel, exactly as the settings app does.
-    setIdentify(box, Int32(getpid()))
     switch command {
+    case "list":
+        printDevices()
+
     case "status":
-        let values = [
-            ("Nombre virtual", get(box, .deviceName)),
-            ("Salida (UID)", get(box, .outputDevice)),
-            ("Buffer", get(box, .bufferFrameSize) + " frames"),
-            ("Condición activa", get(box, .activeCondition)),
-            ("Ocultar si no disponible", get(box, .hideWhenUnavailable))
-        ]
-        for (label, value) in values { print("\(label): \(value)") }
-
-        let uid = get(box, .outputDevice)
-        if let device = devices().first(where: { $0.uid == uid }) {
-            print("Salida física: \(device.name)")
-        } else {
-            print("Salida física: no disponible")
-        }
-
-    case "get":
-        guard args.count == 2, let config = config(named: args[1]) else {
-            fail("indica un parámetro válido. Ejecuta 'proxy-audio help'.")
-        }
-        print(get(box, config))
+        let uid = proxyOutputUID()
+        let name = devices().first(where: { $0.uid == uid })?.name ?? uid
+        print(name)
 
     case "set":
-        guard args.count >= 3, let config = config(named: args[1]) else {
-            fail("uso: proxy-audio set <parámetro> <valor>")
+        guard args.count == 3,
+              args[1] == "device" || args[1] == "output-device" else {
+            fail("uso: native-audio set device <UID>")
         }
-        let value = args.dropFirst(2).joined(separator: " ")
-        validate(config, value)
-        set(box, config, value)
 
-        let updatedValue = get(box, config)
+        let uid = args[2]
 
-        switch config {
-        case .outputDevice:
-            let name = devices().first(where: { $0.uid == updatedValue })?.name ?? updatedValue
-            print("Salida cambiada a: \(name)")
-        case .bufferFrameSize:
-            print("Buffer cambiado a: \(updatedValue) frames")
-        case .deviceName:
-            print("Nombre virtual cambiado a: \(updatedValue)")
-        case .activeCondition:
-            print("Condición activa cambiada a: \(updatedValue)")
-        case .hideWhenUnavailable:
-            print("Ocultar si no disponible: \(updatedValue)")
+        guard let device = devices().first(where: { $0.uid == uid }) else {
+            fail("UID de salida desconocido. Ejecuta 'native-audio list'.")
         }
+
+        setProxyOutputDevice(uid)
+        print("Salida cambiada a: \(device.name)")
+
     case "help", "--help", "-h":
-        printUsage()
+        print("""
+        Uso:
+
+          native-audio list
+          native-audio status
+          native-audio set device <UID>
+        """)
+
     default:
-        printUsage()
         fail("comando desconocido: \(command)")
-    }
-}
-
-private func config(named name: String) -> Config? {
-    switch name {
-    case "output-device": return .outputDevice
-    case "device-name": return .deviceName
-    case "buffer": return .bufferFrameSize
-    case "active-condition": return .activeCondition
-    case "hide-when-unavailable": return .hideWhenUnavailable
-    default: return nil
-    }
-}
-
-private func validate(_ config: Config, _ value: String) {
-    switch config {
-    case .outputDevice:
-        guard devices().contains(where: { $0.uid == value }) else {
-            fail("UID de salida desconocido. Ejecuta 'proxy-audio list'.")
-        }
-    case .deviceName:
-        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            fail("el nombre no puede estar vacío.")
-        }
-        guard !value.contains("\n"), !value.contains("\r") else {
-            fail("el nombre no puede contener saltos de línea.")
-        }
-    case .bufferFrameSize:
-        guard let n = UInt32(value), (4...2048).contains(n) else {
-            fail("el buffer debe ser un entero entre 4 y 2048.")
-        }
-    case .activeCondition:
-        guard ["0", "1", "2"].contains(value) else {
-            fail("active-condition debe ser 0, 1 o 2.")
-        }
-    case .hideWhenUnavailable:
-        guard ["true", "false", "1", "0"].contains(value.lowercased()) else {
-            fail("usa true/false.")
-        }
     }
 }
 

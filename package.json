@@ -1,19 +1,28 @@
 {
   "name": "audio-output",
   "title": "Audio Output",
-  "description": "Browse and switch between macOS audio output devices, including devices exposed through Proxy Audio.",
+  "description": "Switch macOS audio output devices through Proxy Audio Device.",
+  "keywords": [
+    "audio",
+    "output",
+    "sound",
+    "device"
+  ],
   "icon": "icon.png",
   "author": "tribak",
-  "platforms": ["macOS"],
-  "categories": ["System"],
-  "keywords": ["audio", "output", "sound", "proxy-audio", "device"],
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "System"
+  ],
   "license": "MIT",
   "commands": [
     {
       "name": "index",
       "title": "Audio Output",
       "subtitle": "Switch output devices",
-      "description": "List and switch available audio output devices.",
+      "description": "Browse and switch the physical output used by Proxy Audio Device.",
       "mode": "view"
     }
   ],

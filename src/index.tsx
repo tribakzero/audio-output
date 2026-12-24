@@ -1,19 +1,19 @@
+
 import {
   Action,
   ActionPanel,
+  Color,
   Icon,
   List,
   showHUD,
   showToast,
   Toast,
   environment,
-  Color,
 } from "@raycast/api";
-
 import { useCallback, useEffect, useState } from "react";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { copyFile, mkdir } from "node:fs/promises";
+import { chmod, copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
 const execFileAsync = promisify(execFile);
@@ -24,29 +24,34 @@ type AudioDevice = {
   isCurrent: boolean;
 };
 
-const bundledCLI = environment.assetsPath;
-const supportCLI = path.join(environment.supportPath, "proxy-audio");
+const bundledBinary = path.join(
+  environment.assetsPath,
+  "bin",
+  "native-audio"
+);
+
+const supportDirectory = path.join(
+  environment.supportPath,
+  "audio-output"
+);
+
+const supportBinary = path.join(
+  supportDirectory,
+  "native-audio"
+);
 
 async function prepareCLI(): Promise<string> {
-  await mkdir(supportCLI, { recursive: true });
+  await mkdir(supportDirectory, { recursive: true });
+  await copyFile(bundledBinary, supportBinary);
+  await chmod(supportBinary, 0o755);
 
-  await copyFile(
-    path.join(bundledCLI, "main.swift"),
-    path.join(supportCLI, "main.swift")
-  );
-
-  await copyFile(
-    path.join(bundledCLI, "proxy-audio.sh"),
-    path.join(supportCLI, "proxy-audio.sh")
-  );
-
-  return path.join(supportCLI, "proxy-audio.sh");
+  return supportBinary;
 }
 
 async function runCLI(args: string[]): Promise<string> {
-  const script = await prepareCLI();
+  const binary = await prepareCLI();
 
-  const { stdout } = await execFileAsync("/bin/bash", [script, ...args], {
+  const { stdout } = await execFileAsync(binary, args, {
     encoding: "utf8",
     maxBuffer: 1024 * 1024,
   });
@@ -73,12 +78,7 @@ function parseDevices(output: string): AudioDevice[] {
       continue;
     }
 
-    devices.push({
-      name,
-      uid,
-      isCurrent,
-    });
-
+    devices.push({ name, uid, isCurrent });
     i++;
   }
 
@@ -98,9 +98,7 @@ export default function Command() {
       const output = await runCLI(["list"]);
       setDevices(parseDevices(output));
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : String(err);
-
+      const message = err instanceof Error ? err.message : String(err);
       setError(message);
 
       await showToast({
@@ -126,13 +124,10 @@ export default function Command() {
 
       try {
         await runCLI(["set", "device", device.uid]);
-
         await showHUD(`Salida cambiada a ${device.name}`);
-
         await refresh();
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : String(err);
 
         await showToast({
           style: Toast.Style.Failure,
@@ -153,7 +148,7 @@ export default function Command() {
       {error ? (
         <List.EmptyView
           icon={Icon.ExclamationMark}
-          title="Error al consultar Proxy Audio"
+          title="Error al consultar dispositivos de audio"
           description={error}
         />
       ) : devices.length === 0 && !isLoading ? (
@@ -190,12 +185,10 @@ export default function Command() {
                   icon={Icon.CheckCircle}
                   onAction={() => selectDevice(device)}
                 />
-
                 <Action.CopyToClipboard
                   title="Copiar UID"
                   content={device.uid}
                 />
-
                 <Action
                   title="Actualizar dispositivos"
                   icon={Icon.ArrowClockwise}
